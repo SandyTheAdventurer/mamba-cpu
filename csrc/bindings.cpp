@@ -1,8 +1,12 @@
 #include <nanobind/nanobind.h>
 #include <nanobind/stl/string.h>
+#include <nanobind/stl/vector.h>
 
 #include <cstdint>
+#include <stdexcept>
+#include <vector>
 
+#include "decode.h"
 #include "selective_scan.h"
 
 namespace nb = nanobind;
@@ -12,6 +16,11 @@ namespace nb = nanobind;
 template <typename T>
 static T* as_ptr(uintptr_t p) {
   return reinterpret_cast<T*>(p);
+}
+
+template <size_t K>
+static void take(const std::vector<int64_t>& v, size_t& pos, int64_t (&dst)[K]) {
+  for (size_t k = 0; k < K; ++k) dst[k] = v.at(pos++);
 }
 
 NB_MODULE(_C, m) {
@@ -82,4 +91,71 @@ NB_MODULE(_C, m) {
       nb::arg("dD_part"), nb::arg("dz"), nb::arg("ddelta_bias_part"), nb::arg("batch"),
       nb::arg("dim"), nb::arg("seqlen"), nb::arg("dstate"), nb::arg("ngroups"),
       nb::arg("delta_softplus"), nb::arg("num_threads"));
+
+  // ptrs: state, x, dt, A, B, C, D, z, dt_bias, out
+  // ints: batch, nheads, headdim, dstate, ngroups, then strides of
+  //       x(3) dt(3) z(3) A(3) B(2) C(2) D(2) dt_bias(2)
+  m.def(
+      "selective_state_update_f32",
+      [](const std::vector<uintptr_t>& ptrs, const std::vector<int64_t>& ints, bool dt_softplus,
+         int num_threads) {
+        if (ptrs.size() != 10 || ints.size() != 25) throw std::invalid_argument("bad arg count");
+        mamba_cpu::StateUpdateParams p{};
+        p.state = as_ptr<float>(ptrs[0]);
+        p.x = as_ptr<const float>(ptrs[1]);
+        p.dt = as_ptr<const float>(ptrs[2]);
+        p.A = as_ptr<const float>(ptrs[3]);
+        p.B = as_ptr<const float>(ptrs[4]);
+        p.C = as_ptr<const float>(ptrs[5]);
+        p.D = as_ptr<const float>(ptrs[6]);
+        p.z = as_ptr<const float>(ptrs[7]);
+        p.dt_bias = as_ptr<const float>(ptrs[8]);
+        p.out = as_ptr<float>(ptrs[9]);
+        size_t pos = 0;
+        p.batch = ints[pos++];
+        p.nheads = ints[pos++];
+        p.headdim = ints[pos++];
+        p.dstate = ints[pos++];
+        p.ngroups = ints[pos++];
+        take(ints, pos, p.x_s);
+        take(ints, pos, p.dt_s);
+        take(ints, pos, p.z_s);
+        take(ints, pos, p.A_s);
+        take(ints, pos, p.B_s);
+        take(ints, pos, p.C_s);
+        take(ints, pos, p.D_s);
+        take(ints, pos, p.dt_bias_s);
+        p.dt_softplus = dt_softplus;
+        nb::gil_scoped_release release;
+        mamba_cpu::selective_state_update_f32(p, num_threads);
+      },
+      nb::arg("ptrs"), nb::arg("ints"), nb::arg("dt_softplus"), nb::arg("num_threads"));
+
+  // ptrs: x, conv_state, weight, bias, out
+  // ints: batch, dim, seqlen, state_len, width, then strides of x(3) weight(2) bias(1)
+  m.def(
+      "causal_conv1d_update_f32",
+      [](const std::vector<uintptr_t>& ptrs, const std::vector<int64_t>& ints, bool silu,
+         int num_threads) {
+        if (ptrs.size() != 5 || ints.size() != 11) throw std::invalid_argument("bad arg count");
+        mamba_cpu::ConvUpdateParams p{};
+        p.x = as_ptr<const float>(ptrs[0]);
+        p.conv_state = as_ptr<float>(ptrs[1]);
+        p.weight = as_ptr<const float>(ptrs[2]);
+        p.bias = as_ptr<const float>(ptrs[3]);
+        p.out = as_ptr<float>(ptrs[4]);
+        size_t pos = 0;
+        p.batch = ints[pos++];
+        p.dim = ints[pos++];
+        p.seqlen = ints[pos++];
+        p.state_len = ints[pos++];
+        p.width = ints[pos++];
+        take(ints, pos, p.x_s);
+        take(ints, pos, p.weight_s);
+        p.bias_s = ints[pos++];
+        p.silu = silu;
+        nb::gil_scoped_release release;
+        mamba_cpu::causal_conv1d_update_f32(p, num_threads);
+      },
+      nb::arg("ptrs"), nb::arg("ints"), nb::arg("silu"), nb::arg("num_threads"));
 }

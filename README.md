@@ -34,11 +34,11 @@ Tensors on other devices keep using transformers' own path. This also fixes the 
 
 | | prefill, 1024 tokens | training step, 256 tokens | decode |
 |---|---|---|---|
-| transformers CPU fallback | 6.7 s | 60.6 s | 19 tokens/s |
+| transformers CPU fallback | 6.7 s | 60.6 s | 18 tokens/s |
 | `mambapy` parallel scan | 5.8 s | | |
-| **mamba-cpu** | **1.4 s** | **1.2 s** | 18 tokens/s |
+| **mamba-cpu** | **1.4 s** | **1.2 s** | **22 tokens/s** |
 
-Decode doesn't get faster yet: single-token steps use `selective_state_update`, which is still plain PyTorch.
+At batch 1, decode is mostly the model's weight matmuls, so there's less to gain. The gap grows with batch size: batched decode at batch 32 goes from 125 to 181 tokens/s.
 
 ## Direct use
 
@@ -73,8 +73,9 @@ Kernels use `torch.get_num_threads()` threads, so `torch.set_num_threads(n)` con
 | Op | Forward | Backward |
 |---|---|---|
 | `selective_scan_fn` | native C++, multithreaded, SIMD | native C++, multithreaded, SIMD |
-| `selective_state_update` | PyTorch | n/a (inference) |
-| `causal_conv1d_fn` / `_update` | PyTorch (`F.conv1d`) | autograd |
+| `selective_state_update` | native C++, multithreaded, SIMD | n/a (inference) |
+| `causal_conv1d_fn` | PyTorch (`F.conv1d`) | autograd |
+| `causal_conv1d_update` | native C++, multithreaded | n/a (inference) |
 
 These arguments have the upstream names but raise `NotImplementedError`:
 
@@ -82,6 +83,8 @@ These arguments have the upstream names but raise `NotImplementedError`:
 - `causal_conv1d_fn`: `seq_idx`
 - `causal_conv1d_update`: `cache_seqlens`, `conv_state_indices`
 - `selective_state_update`: `state_batch_indices`
+
+The decode kernels (`selective_state_update`, `causal_conv1d_update`) read strided and broadcast inputs in place, without copies. They fall back to PyTorch when an input needs grad, under `torch.compile`, or when the state isn't contiguous float32.
 
 Backward memory is `seqlen × dstate × 12` bytes per thread, about 200 KB per thread at 1024 × 16.
 
@@ -93,10 +96,9 @@ Backward memory is `seqlen × dstate × 12` bytes per thread, about 200 KB per t
 
 - [ ] Mamba-2 SSD (`mamba_chunk_scan_combined`)
 - [ ] Vectorize across channels instead of `dstate` (better for small `dstate` like 16)
-- [ ] Persistent thread pool (thread scaling flattens past ~4 threads)
 - [ ] Chunked parallel scan along time for small batch × long sequence
 - [ ] Chunked recompute in backward to bound memory for very long sequences
-- [ ] Native `selective_state_update` for low-latency decode
+- [x] Native `selective_state_update` and `causal_conv1d_update` for decode
 
 ## Development
 

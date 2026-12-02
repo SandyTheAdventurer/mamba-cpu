@@ -1,8 +1,12 @@
 import torch
 import torch.nn.functional as F
 
-# A depthwise causal conv is already well optimized by torch's CPU conv1d, so
-# these are thin wrappers matching the causal_conv1d package's API.
+from mamba_cpu import _C
+from mamba_cpu.ops._native import native_ok, ptr
+
+# A full-sequence depthwise causal conv is already well optimized by torch's CPU
+# conv1d, so causal_conv1d_fn wraps it. The decode update is a handful of
+# multiply-adds per channel, where F.conv1d's overhead dominates, so it is native.
 
 
 def _activate(x, activation):
@@ -67,19 +71,48 @@ def causal_conv1d_update(
         raise NotImplementedError("cache_seqlens and conv_state_indices are not supported yet")
     single_step = x.dim() == 2
     x_seq = x.unsqueeze(-1) if single_step else x
-    seqlen = x_seq.shape[-1]
     width = weight.shape[1]
     state_len = conv_state.shape[-1]
     if state_len < width - 1:
         raise ValueError(f"conv_state length ({state_len}) must be at least width - 1 ({width - 1})")
+    if activation not in (None, "silu", "swish"):
+        raise ValueError(f"activation must be None, 'silu' or 'swish', got {activation!r}")
+    if (
+        native_ok(x_seq, conv_state, weight, bias)
+        and conv_state.dtype == weight.dtype == torch.float32
+        and (bias is None or bias.dtype == torch.float32)
+        and conv_state.is_contiguous()
+        and x_seq.is_floating_point()
+    ):
+        out = _conv_update_native(x_seq.float(), conv_state, weight, bias, activation).to(x.dtype)
+    else:
+        out = _conv_update_torch(x_seq, conv_state, weight, bias, activation)
+    return out.squeeze(-1) if single_step else out
 
-    x_full = torch.cat([conv_state.to(x.dtype), x_seq], dim=-1)
+
+def _conv_update_native(x, conv_state, weight, bias, activation):
+    batch, dim, seqlen = x.shape
+    out = torch.empty(batch, dim, seqlen, dtype=torch.float32)
+    _C.causal_conv1d_update_f32(
+        [ptr(x), ptr(conv_state), ptr(weight), ptr(bias), ptr(out)],
+        [batch, dim, seqlen, conv_state.shape[-1], weight.shape[1],
+         *x.stride(), *weight.stride(), 0 if bias is None else bias.stride(0)],
+        activation is not None,
+        torch.get_num_threads(),
+    )
+    return out
+
+
+def _conv_update_torch(x, conv_state, weight, bias, activation):
+    seqlen = x.shape[-1]
+    width = weight.shape[1]
+    state_len = conv_state.shape[-1]
+    x_full = torch.cat([conv_state.to(x.dtype), x], dim=-1)
     conv_state.copy_(x_full[..., -state_len:])
     out = F.conv1d(
         x_full[..., -(seqlen + width - 1) :].to(weight.dtype),
         weight.unsqueeze(1),
         None if bias is None else bias.to(weight.dtype),
-        groups=x_seq.shape[1],
+        groups=x.shape[1],
     )
-    out = _activate(out, activation).to(x.dtype)
-    return out.squeeze(-1) if single_step else out
+    return _activate(out, activation).to(x.dtype)
