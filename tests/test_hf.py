@@ -41,7 +41,10 @@ def patched(monkeypatch):
     for name in mamba_cpu.hf.SUPPORTED_MODELS:
         module = importlib.import_module(f"transformers.models.{name}.modeling_{name}")
         for op in mamba_cpu.hf._OPS:
-            monkeypatch.setattr(module, op, getattr(module, op).__wrapped__)
+            # transformers >= 5.25 wraps ops in a `kernels` Func module with no __wrapped__,
+            # but its wrapper already sends CPU tensors to the torch path.
+            if hasattr(getattr(module, op, None), "__wrapped__"):
+                monkeypatch.setattr(module, op, getattr(module, op).__wrapped__)
 
     def run_both(fn):
         want = fn()

@@ -68,6 +68,9 @@ _OPS = {
     "mamba_inner_fn": _no_fused_path,
 }
 
+# Patched only where the module defines it (falcon_mamba dropped it in transformers 5.25).
+_OPTIONAL_OPS = {"mamba_inner_fn"}
+
 
 def _dispatch(original, native):
     @functools.wraps(original)
@@ -90,15 +93,15 @@ def patch_transformers(models=SUPPORTED_MODELS):
     """
     modules = [_modeling_module(name) for name in models]
     for module in modules:
-        missing = [op for op in _OPS if not hasattr(module, op)]
+        missing = [op for op in _OPS if op not in _OPTIONAL_OPS and not hasattr(module, op)]
         if missing:
             raise RuntimeError(
                 f"{module.__name__} has no {', '.join(missing)}; mamba_cpu.hf needs transformers >= 5"
             )
     for module in modules:
         for op, native in _OPS.items():
-            original = getattr(module, op)
-            if not hasattr(original, "_mamba_cpu_original"):
+            original = getattr(module, op, None)
+            if original is not None and not hasattr(original, "_mamba_cpu_original"):
                 setattr(module, op, _dispatch(original, native))
 
 
@@ -107,6 +110,6 @@ def unpatch_transformers(models=SUPPORTED_MODELS):
     for name in models:
         module = _modeling_module(name)
         for op in _OPS:
-            original = getattr(getattr(module, op), "_mamba_cpu_original", None)
+            original = getattr(getattr(module, op, None), "_mamba_cpu_original", None)
             if original is not None:
                 setattr(module, op, original)
