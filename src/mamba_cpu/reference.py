@@ -73,3 +73,66 @@ def causal_conv1d_ref(x, weight, bias=None, activation=None):
     if activation in ("silu", "swish"):
         out = F.silu(out)
     return out
+
+
+def ssd_scan_ref(
+    x,
+    dt,
+    A,
+    B,
+    C,
+    D=None,
+    z=None,
+    dt_bias=None,
+    initial_states=None,
+    seq_idx=None,
+    dt_softplus=False,
+    dt_limit=(0.0, float("inf")),
+    return_final_states=False,
+):
+    """Mamba-2 (SSD) scan as a plain recurrence over time.
+
+    x, z: (batch, seqlen, nheads, headdim)
+    dt: (batch, seqlen, nheads)
+    A: (nheads,)
+    B, C: (batch, seqlen, ngroups, dstate)
+    D: (nheads, headdim) or (nheads,)
+    dt_bias: (nheads,)
+    initial_states: (batch, nheads, headdim, dstate)
+    seq_idx: (batch, seqlen); the state resets to zero where it changes
+    Returns out: (batch, seqlen, nheads, headdim) [, final_states: (batch, nheads, headdim, dstate)]
+    """
+    dtype_in = x.dtype
+    batch, seqlen, nheads, headdim = x.shape
+    ft = torch.float64 if dtype_in == torch.float64 else torch.float32  # float64 for gradcheck
+    x = x.to(ft)
+    dt = dt.to(ft)
+    if dt_bias is not None:
+        dt = dt + dt_bias.to(ft)
+    if dt_softplus:
+        dt = F.softplus(dt)
+    dt = dt.clamp(min=dt_limit[0], max=dt_limit[1])
+    rep = nheads // B.shape[2]
+    B = B.to(ft).repeat_interleave(rep, dim=2)  # (b, l, h, n)
+    C = C.to(ft).repeat_interleave(rep, dim=2)
+    dA = torch.exp(dt * A.to(ft))  # (b, l, h)
+
+    if initial_states is None:
+        h = x.new_zeros(batch, nheads, headdim, B.shape[-1])
+    else:
+        h = initial_states.to(ft)
+    ys = []
+    for t in range(seqlen):
+        a = dA[:, t]
+        if seq_idx is not None and t > 0:
+            a = a * (seq_idx[:, t] == seq_idx[:, t - 1]).unsqueeze(-1).to(ft)
+        h = a[..., None, None] * h + (dt[:, t, :, None] * x[:, t]).unsqueeze(-1) * B[:, t].unsqueeze(2)
+        ys.append(torch.einsum("bhpn,bhn->bhp", h, C[:, t]))
+    out = torch.stack(ys, dim=1) if ys else x.new_zeros(x.shape)
+    if D is not None:
+        D = D.to(ft)
+        out = out + x * (D.unsqueeze(-1) if D.dim() == 1 else D)
+    if z is not None:
+        out = out * F.silu(z.to(ft))
+    out = out.to(dtype_in)
+    return (out, h) if return_final_states else out

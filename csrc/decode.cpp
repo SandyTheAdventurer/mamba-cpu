@@ -30,21 +30,32 @@ MAMBA_INLINE void state_update_row_body(const StateUpdateParams& p, int64_t idx,
   const float dt_x = dt * x;
 
   const float* A = p.A + h * p.A_s[0] + i * p.A_s[1];
-  const float* __restrict Ac = A;
-  if (p.A_s[2] != 1) {  // e.g. Mamba-2's A, broadcast with stride 0
-    for (int64_t n = 0; n < N; ++n) a_buf[n] = A[n * p.A_s[2]];
-    Ac = a_buf;
-  }
   const float* __restrict B = p.B + b * p.B_s[0] + g * p.B_s[1];
   const float* __restrict C = p.C + b * p.C_s[0] + g * p.C_s[1];
   float* __restrict s = p.state + idx * N;
 
   float y = 0.f;
-  MAMBA_SIMD_REDUCE(y)
-  for (int64_t n = 0; n < N; ++n) {
-    const float hn = exp_approx(dt * Ac[n]) * s[n] + dt_x * B[n];
-    s[n] = hn;
-    y += hn * C[n];
+  if (p.A_s[2] == 0) {
+    // Mamba-2: one A per head, broadcast over dstate, so one decay per row.
+    const float a = exp_approx(dt * A[0]);
+    MAMBA_SIMD_REDUCE(y)
+    for (int64_t n = 0; n < N; ++n) {
+      const float hn = a * s[n] + dt_x * B[n];
+      s[n] = hn;
+      y += hn * C[n];
+    }
+  } else {
+    const float* __restrict Ac = A;
+    if (p.A_s[2] != 1) {
+      for (int64_t n = 0; n < N; ++n) a_buf[n] = A[n * p.A_s[2]];
+      Ac = a_buf;
+    }
+    MAMBA_SIMD_REDUCE(y)
+    for (int64_t n = 0; n < N; ++n) {
+      const float hn = exp_approx(dt * Ac[n]) * s[n] + dt_x * B[n];
+      s[n] = hn;
+      y += hn * C[n];
+    }
   }
   if (p.D) y += x * p.D[h * p.D_s[0] + i * p.D_s[1]];
   if (p.z) {

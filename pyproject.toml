@@ -4,14 +4,14 @@ build-backend = "scikit_build_core.build"
 
 [project]
 name = "mamba-cpu"
-version = "0.2.0"
-description = "Multithreaded CPU kernels for Mamba selective state space models, API-compatible with mamba_ssm"
+version = "0.3.0"
+description = "Multithreaded CPU kernels for Mamba and Mamba-2 state space models, API-compatible with mamba_ssm"
 readme = "README.md"
 requires-python = ">=3.10"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
 dependencies = ["torch>=2.4"]
-keywords = ["mamba", "ssm", "state-space-model", "selective-scan", "pytorch", "cpu"]
+keywords = ["mamba", "mamba2", "ssd", "ssm", "state-space-model", "selective-scan", "pytorch", "cpu"]
 classifiers = [
     "Development Status :: 2 - Pre-Alpha",
     "Intended Audience :: Science/Research",

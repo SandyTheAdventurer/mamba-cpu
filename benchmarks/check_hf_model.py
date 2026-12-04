@@ -5,6 +5,7 @@ a GPU and mamba_ssm are available, the real CUDA kernels. Also times prefill,
 decode and a training step. mambapy is timed too if installed.
 
     python benchmarks/check_hf_model.py --model state-spaces/mamba-130m-hf
+    python benchmarks/check_hf_model.py --model AntonV/mamba2-130m-hf
 """
 
 import argparse
@@ -23,13 +24,15 @@ PROMPT = (
 )
 
 
-def use_torch_fallbacks():
+def use_torch_fallbacks(family):
     """Pin transformers to its pure-torch ops, even if the CUDA packages are installed."""
-    mamba_cpu.hf.unpatch_transformers()
-    module = importlib.import_module("transformers.models.mamba.modeling_mamba")
-    saved = {op: getattr(module, op) for op in mamba_cpu.hf._OPS}
+    mamba_cpu.hf.unpatch_transformers(family)
+    module = importlib.import_module(f"transformers.models.{family}.modeling_{family}")
+    saved = {op: getattr(module, op) for op in mamba_cpu.hf._ops_for(family) if hasattr(module, op)}
     for op, fn in saved.items():
-        setattr(module, op, fn.__wrapped__)
+        # transformers >= 5.25 with `kernels` wraps ops in a module with no __wrapped__;
+        # that wrapper already sends CPU tensors to the torch path.
+        setattr(module, op, getattr(fn, "__wrapped__", fn))
 
     def restore():
         for op, fn in saved.items():
@@ -54,6 +57,7 @@ def main():
 
     tok = AutoTokenizer.from_pretrained(args.model)
     model = AutoModelForCausalLM.from_pretrained(args.model, dtype=torch.float32).eval()
+    family = model.config.model_type
     ids = tok(PROMPT, return_tensors="pt").input_ids
     long_ids = torch.randint(0, model.config.vocab_size, (1, args.seqlen))
     train_ids = long_ids[:, :256]
@@ -79,7 +83,7 @@ def main():
 
     results, timings = {}, {}
 
-    restore = use_torch_fallbacks()
+    restore = use_torch_fallbacks(family)
     results["fallback"] = logits(), logits(x=long_ids), generate()
     timings["transformers fallback"] = (
         timed(lambda: logits(x=long_ids), iters=1), decode_tok_s(),
@@ -88,14 +92,14 @@ def main():
     loss_fb, grads_fb = train_grads()
     restore()
 
-    mamba_cpu.hf.patch_transformers()
+    mamba_cpu.hf.patch_transformers(family)
     results["mamba_cpu"] = logits(), logits(x=long_ids), generate()
     timings["mamba_cpu"] = (timed(lambda: logits(x=long_ids)), decode_tok_s(), timed(lambda: train_grads()))
     loss_mc, grads_mc = train_grads()
-    mamba_cpu.hf.unpatch_transformers()
+    mamba_cpu.hf.unpatch_transformers(family)
 
-    if importlib.util.find_spec("mambapy"):
-        restore = use_torch_fallbacks()
+    if family == "mamba" and importlib.util.find_spec("mambapy"):
+        restore = use_torch_fallbacks(family)
         for layer in model.backbone.layers:
             layer.mixer.use_mambapy = True
         timings["mambapy pscan"] = (timed(lambda: logits(x=long_ids), iters=1), float("nan"), float("nan"))

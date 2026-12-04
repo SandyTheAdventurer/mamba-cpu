@@ -8,6 +8,7 @@
 
 #include "decode.h"
 #include "selective_scan.h"
+#include "ssd.h"
 
 namespace nb = nanobind;
 
@@ -158,4 +159,57 @@ NB_MODULE(_C, m) {
         mamba_cpu::causal_conv1d_update_f32(p, num_threads);
       },
       nb::arg("ptrs"), nb::arg("ints"), nb::arg("silu"), nb::arg("num_threads"));
+
+  // ptrs: x, dt, A, B, C, initial_states, seq_idx, out, final_states
+  // ints: batch, seqlen, nheads, headdim, dstate, ngroups
+  m.def(
+      "chunk_scan_fwd_f32",
+      [](const std::vector<uintptr_t>& ptrs, const std::vector<int64_t>& ints, int num_threads) {
+        if (ptrs.size() != 9 || ints.size() != 6) throw std::invalid_argument("bad arg count");
+        mamba_cpu::ChunkScanParams p{
+            as_ptr<const float>(ptrs[0]),   as_ptr<const float>(ptrs[1]),
+            as_ptr<const float>(ptrs[2]),   as_ptr<const float>(ptrs[3]),
+            as_ptr<const float>(ptrs[4]),   as_ptr<const float>(ptrs[5]),
+            as_ptr<const int64_t>(ptrs[6]), as_ptr<float>(ptrs[7]),
+            as_ptr<float>(ptrs[8]),         ints[0],
+            ints[1],                        ints[2],
+            ints[3],                        ints[4],
+            ints[5],
+        };
+        nb::gil_scoped_release release;
+        mamba_cpu::chunk_scan_fwd_f32(p, num_threads);
+      },
+      nb::arg("ptrs"), nb::arg("ints"), nb::arg("num_threads"));
+
+  // ptrs: x, dt, A, B, C, initial_states, seq_idx, dout, dfinal_states,
+  //       dx, ddt, dA_part, dB, dC, dinitial_states
+  // ints: batch, seqlen, nheads, headdim, dstate, ngroups
+  m.def(
+      "chunk_scan_bwd_f32",
+      [](const std::vector<uintptr_t>& ptrs, const std::vector<int64_t>& ints, int num_threads) {
+        if (ptrs.size() != 15 || ints.size() != 6) throw std::invalid_argument("bad arg count");
+        mamba_cpu::ChunkScanBwdParams p{
+            {
+                as_ptr<const float>(ptrs[0]),   as_ptr<const float>(ptrs[1]),
+                as_ptr<const float>(ptrs[2]),   as_ptr<const float>(ptrs[3]),
+                as_ptr<const float>(ptrs[4]),   as_ptr<const float>(ptrs[5]),
+                as_ptr<const int64_t>(ptrs[6]), nullptr,
+                nullptr,                        ints[0],
+                ints[1],                        ints[2],
+                ints[3],                        ints[4],
+                ints[5],
+            },
+            as_ptr<const float>(ptrs[7]),
+            as_ptr<const float>(ptrs[8]),
+            as_ptr<float>(ptrs[9]),
+            as_ptr<float>(ptrs[10]),
+            as_ptr<float>(ptrs[11]),
+            as_ptr<float>(ptrs[12]),
+            as_ptr<float>(ptrs[13]),
+            as_ptr<float>(ptrs[14]),
+        };
+        nb::gil_scoped_release release;
+        mamba_cpu::chunk_scan_bwd_f32(p, num_threads);
+      },
+      nb::arg("ptrs"), nb::arg("ints"), nb::arg("num_threads"));
 }

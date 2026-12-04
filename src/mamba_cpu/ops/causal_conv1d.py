@@ -31,23 +31,28 @@ def causal_conv1d_fn(
     x: (batch, dim, seqlen)
     weight: (dim, width)
     bias: (dim,)
+    seq_idx: optional (batch, seqlen) ids of packed sequences; taps never cross
+        from one sequence into the next
     initial_states: (batch, dim, width - 1)
     final_states_out: optional (batch, dim, width - 1) buffer for the final states
     Returns out: (batch, dim, seqlen) in x's dtype [, final_states: (batch, dim, width - 1)]
     """
-    if seq_idx is not None:
-        raise NotImplementedError("seq_idx is not supported yet")
+    if seq_idx is not None and initial_states is not None:
+        raise NotImplementedError("initial_states is not supported together with seq_idx")
     width = weight.shape[1]
     if initial_states is None:
         x_full = F.pad(x, (width - 1, 0))
     else:
         x_full = torch.cat([initial_states.to(x.dtype), x], dim=-1)
-    out = F.conv1d(
-        x_full.to(weight.dtype),
-        weight.unsqueeze(1),
-        None if bias is None else bias.to(weight.dtype),
-        groups=x.shape[1],
-    )
+    if seq_idx is None:
+        out = F.conv1d(
+            x_full.to(weight.dtype),
+            weight.unsqueeze(1),
+            None if bias is None else bias.to(weight.dtype),
+            groups=x.shape[1],
+        )
+    else:
+        out = _packed_conv(x_full.to(weight.dtype), weight, bias, seq_idx)
     out = _activate(out, activation).to(x.dtype)
     if not return_final_states:
         return out
@@ -55,6 +60,16 @@ def causal_conv1d_fn(
     if final_states_out is not None:
         final_states = final_states_out.copy_(final_states)
     return out, final_states
+
+
+def _packed_conv(x_full, weight, bias, seq_idx):
+    # Depthwise conv over sliding windows, dropping taps from an earlier sequence.
+    width = weight.shape[1]
+    windows = x_full.unfold(-1, width, 1)  # (batch, dim, seqlen, width): x[t - width + 1 + k]
+    seq = F.pad(seq_idx, (width - 1, 0), value=-1).unfold(-1, width, 1)  # (batch, seqlen, width)
+    same = (seq == seq_idx.unsqueeze(-1)).to(x_full.dtype)
+    out = torch.einsum("bdlk,blk,dk->bdl", windows, same, weight)
+    return out if bias is None else out + bias.to(out.dtype).unsqueeze(-1)
 
 
 def causal_conv1d_update(

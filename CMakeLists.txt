@@ -14,6 +14,7 @@ nanobind_add_module(_C STABLE_ABI NB_STATIC
   csrc/bindings.cpp
   csrc/selective_scan.cpp
   csrc/decode.cpp
+  csrc/ssd.cpp
 )
 target_include_directories(_C PRIVATE csrc)
 target_link_libraries(_C PRIVATE Threads::Threads)
